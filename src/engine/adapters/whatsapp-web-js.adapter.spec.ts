@@ -1485,6 +1485,99 @@ describe('WhatsAppWebJsAdapter inbound media (MEDIA_DOWNLOAD_ENABLED=false)', ()
   });
 });
 
+describe('WhatsAppWebJsAdapter outgoing media (message_create)', () => {
+  const ENV = 'MEDIA_DOWNLOAD_ENABLED';
+  const orig = process.env[ENV];
+
+  afterEach(() => {
+    if (orig === undefined) delete process.env[ENV];
+    else process.env[ENV] = orig;
+  });
+
+  it('attaches media to a fromMe message_create event, mirroring the incoming message handler (regression: media was previously dropped entirely for outgoing messages)', async () => {
+    process.env[ENV] = 'false';
+
+    const adapter = new WhatsAppWebJsAdapter({
+      sessionId: 'sess-outgoing-media-test',
+      sessionDataPath: './data/sessions',
+      puppeteer: {},
+    });
+    const client = Object.assign(new EventEmitter(), {
+      info: { wid: { user: '628123' }, pushname: 'Tester' },
+      getState: jest.fn().mockResolvedValue(WAState.CONNECTED),
+      pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+    });
+    (adapter as unknown as { client: unknown }).client = client;
+    const onMessageCreate = jest.fn();
+    (adapter as unknown as { callbacks: unknown }).callbacks = { onMessageCreate };
+    (adapter as unknown as { setupEventHandlers: () => void }).setupEventHandlers();
+
+    const mockMsg = {
+      id: { _serialized: 'OUT_MEDIA_1' },
+      from: '628123@c.us',
+      to: '628111@c.us',
+      body: '',
+      type: 'image',
+      timestamp: 1700000070,
+      fromMe: true,
+      hasMedia: true,
+      _data: { mimetype: 'image/png', size: 4000 },
+      hasQuotedMsg: false,
+    };
+
+    client.emit('message_create', mockMsg);
+    await new Promise(r => setImmediate(r));
+
+    expect(onMessageCreate).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    const msg = onMessageCreate.mock.calls[0][0] as {
+      media?: { omitted?: boolean; mimetype?: string; sizeBytes?: number };
+      type: string;
+    };
+    expect(msg.type).toBe('image');
+    expect(msg.media).toBeDefined();
+    expect(msg.media?.mimetype).toBe('image/png');
+    expect(msg.media?.sizeBytes).toBe(4000);
+  });
+
+  it('does not attach media to a fromMe message_create event without media', async () => {
+    const adapter = new WhatsAppWebJsAdapter({
+      sessionId: 'sess-outgoing-no-media-test',
+      sessionDataPath: './data/sessions',
+      puppeteer: {},
+    });
+    const client = Object.assign(new EventEmitter(), {
+      info: { wid: { user: '628123' }, pushname: 'Tester' },
+      getState: jest.fn().mockResolvedValue(WAState.CONNECTED),
+      pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+    });
+    (adapter as unknown as { client: unknown }).client = client;
+    const onMessageCreate = jest.fn();
+    (adapter as unknown as { callbacks: unknown }).callbacks = { onMessageCreate };
+    (adapter as unknown as { setupEventHandlers: () => void }).setupEventHandlers();
+
+    const mockMsg = {
+      id: { _serialized: 'OUT_TEXT_1' },
+      from: '628123@c.us',
+      to: '628111@c.us',
+      body: 'hello',
+      type: 'chat',
+      timestamp: 1700000080,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+    };
+
+    client.emit('message_create', mockMsg);
+    await new Promise(r => setImmediate(r));
+
+    expect(onMessageCreate).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    const msg = onMessageCreate.mock.calls[0][0] as { media?: unknown };
+    expect(msg.media).toBeUndefined();
+  });
+});
+
 describe('WhatsAppWebJsAdapter message_reaction (id resolution across WA Web builds)', () => {
   const wireReactionHandler = (): { onMessageReaction: jest.Mock; client: EventEmitter } => {
     const adapter = new WhatsAppWebJsAdapter({

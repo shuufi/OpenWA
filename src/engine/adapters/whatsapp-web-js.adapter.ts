@@ -597,7 +597,8 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
       }
     });
 
-    this.client.on('message_create', msg => {
+    // eslint-disable-next-line @typescript-eslint/no-misused-promises
+    this.client.on('message_create', async msg => {
       // `message_create` fires for every message the account creates — including ones composed on a
       // linked phone, which the `message` event above never delivers. Incoming messages are already
       // handled there, so forward only the account's own outgoing (`fromMe`) messages; this is the
@@ -607,7 +608,20 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
       }
 
       try {
-        this.callbacks.onMessageCreate?.(buildIncomingMessageBase(msg));
+        const outgoingMessage: IncomingMessage = buildIncomingMessageBase(msg);
+
+        // Mirror the `message` handler's media enrichment above — without it, media the account itself
+        // sends never reaches `message.sent`, since `buildIncomingMessageBase` only covers sync fields.
+        if (msg.hasMedia) {
+          try {
+            const capped = await this.capInboundMediaFor(msg);
+            if (capped) outgoingMessage.media = capped;
+          } catch (error) {
+            this.logger.error('Error downloading media', String(error));
+          }
+        }
+
+        this.callbacks.onMessageCreate?.(outgoingMessage);
       } catch (error) {
         this.logger.error('Error processing outgoing message', String(error));
       }
