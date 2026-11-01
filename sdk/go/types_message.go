@@ -3,6 +3,7 @@ package openwa
 import (
 	"encoding/json"
 	"net/url"
+	"strconv"
 )
 
 // MessageResponse is the acknowledgement for a sent message.
@@ -22,8 +23,8 @@ type SendTextRequest struct {
 	// engines differ: whatsapp-web.js builds one in-page by default, while on Baileys a preview is
 	// OPT-IN — it needs true, because generating one is a blocking outbound fetch per URL.
 	LinkPreview *bool `json:"linkPreview,omitempty"`
-	// CustomLinkPreview attaches a preview you supply instead of one fetched from the URL. Nothing is
-	// fetched, so it works even for a URL the gateway cannot reach. Baileys only — whatsapp-web.js
+	// CustomLinkPreview attaches a preview you supply instead of one fetched from the URL. The page is
+	// not fetched, so it works even for a URL the gateway cannot reach. Baileys only — whatsapp-web.js
 	// takes a boolean and answers 501. Cannot be combined with LinkPreview=false.
 	CustomLinkPreview *CustomLinkPreview `json:"customLinkPreview,omitempty"`
 	// QuotedMessageID quotes an earlier message, turning this send into a reply. Engine-specific:
@@ -130,6 +131,14 @@ type ReplyMessageRequest struct {
 	Mentions []string `json:"mentions,omitempty"`
 }
 
+// ClickButtonRequest taps a choice on a WhatsApp Business prompt. Baileys only.
+type ClickButtonRequest struct {
+	ChatID    string `json:"chatId"`
+	MessageID string `json:"messageId"`
+	ButtonID  string `json:"buttonId"`
+	Text      string `json:"text,omitempty"`
+}
+
 // ForwardMessageRequest forwards a message between chats.
 type ForwardMessageRequest struct {
 	FromChatID string `json:"fromChatId"`
@@ -165,10 +174,17 @@ type EditMessageRequest struct {
 
 // ListMessagesQuery filters GET /sessions/:id/messages.
 type ListMessagesQuery struct {
-	ChatID *string
-	From   *string
-	Limit  *int
-	Offset *int
+	// Inclusive lower/exclusive upper message-time bounds, Unix epoch milliseconds.
+	Since     *float64
+	Until     *float64
+	Direction *string
+	MessageID *string
+	OrderBy   *string
+	Type      *string
+	ChatID    *string
+	From      *string
+	Limit     *int
+	Offset    *int
 	// After is a keyset cursor: the id of the last message of the previous page. Takes
 	// precedence over Offset.
 	After *string
@@ -179,6 +195,16 @@ type ListMessagesQuery struct {
 
 func (q *ListMessagesQuery) values() url.Values {
 	v := url.Values{}
+	if q.Since != nil {
+		v.Set("since", strconv.FormatFloat(*q.Since, 'f', -1, 64))
+	}
+	if q.Until != nil {
+		v.Set("until", strconv.FormatFloat(*q.Until, 'f', -1, 64))
+	}
+	setStr(v, "direction", q.Direction)
+	setStr(v, "orderBy", q.OrderBy)
+	setStr(v, "messageId", q.MessageID)
+	setStr(v, "type", q.Type)
 	setStr(v, "chatId", q.ChatID)
 	setStr(v, "from", q.From)
 	setInt(v, "limit", q.Limit)
@@ -237,13 +263,14 @@ type MessageRecord struct {
 
 // MessageListResponse is the paginated message list payload.
 type MessageListResponse struct {
-	Messages []MessageRecord `json:"messages"`
-	Total    int             `json:"total"`
+	UnknownTimestampTotal *int            `json:"unknownTimestampTotal,omitempty"`
+	Messages              []MessageRecord `json:"messages"`
+	Total                 int             `json:"total"`
 }
 
 // ChatHistoryMedia is the media block on a live history message.
 type ChatHistoryMedia struct {
-	Mimetype  string `json:"mimetype,omitempty"`
+	Mimetype  string `json:"mimetype"`
 	Filename  string `json:"filename,omitempty"`
 	Data      string `json:"data,omitempty"`
 	Omitted   bool   `json:"omitted,omitempty"`
@@ -252,14 +279,14 @@ type ChatHistoryMedia struct {
 
 // QuotedMessage is the quoted-message block on a live history message.
 type QuotedMessage struct {
-	ID   string `json:"id,omitempty"`
-	Body string `json:"body,omitempty"`
+	ID   string `json:"id"`
+	Body string `json:"body"`
 }
 
 // MessageLocation is the location block on a live history message.
 type MessageLocation struct {
-	Latitude    float64 `json:"latitude,omitempty"`
-	Longitude   float64 `json:"longitude,omitempty"`
+	Latitude    float64 `json:"latitude"`
+	Longitude   float64 `json:"longitude"`
 	Description string  `json:"description,omitempty"`
 	Address     string  `json:"address,omitempty"`
 	URL         string  `json:"url,omitempty"`
@@ -295,6 +322,14 @@ type ChatHistoryMessage struct {
 	Location      *MessageLocation  `json:"location,omitempty"`
 	Order         *MessageOrder     `json:"order,omitempty"`
 	Product       *MessageProduct   `json:"product,omitempty"`
+	Poll          *ChatHistoryPoll  `json:"poll,omitempty"`
+}
+
+// ChatHistoryPoll contains the poll question, choices, and selection mode.
+type ChatHistoryPoll struct {
+	Name                 string   `json:"name"`
+	Options              []string `json:"options"`
+	AllowMultipleAnswers bool     `json:"allowMultipleAnswers"`
 }
 
 // MessageOrder is the order block on a live history message, present on order messages only: the
@@ -319,8 +354,9 @@ type MessageCall struct {
 	Missed bool `json:"missed"`
 }
 
-// MessageContact is the sender contact block on a live history message. History carries PushName
-// only; the richer fields arrive on message.received when WEBHOOK_CONTACT_DETAILS is enabled.
+// MessageContact is the sender contact block on a live history message. History carries Name and
+// PushName; the richer fields are added when WEBHOOK_CONTACT_DETAILS is enabled, as on
+// message.received.
 type MessageContact struct {
 	ID           string `json:"id,omitempty"`
 	Number       string `json:"number,omitempty"`
@@ -415,8 +451,8 @@ type BulkMessageResponse struct {
 
 // BatchError is a per-message failure in a batch result.
 type BatchError struct {
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // BatchMessageStatus is one recipient's send outcome inside a batch.
@@ -511,7 +547,7 @@ type BatchProgress struct {
 	Cancelled int `json:"cancelled"`
 }
 
-// BatchStatusResponse is the response from the batch status / cancel endpoints.
+// BatchStatusResponse is the response from the batch status endpoint.
 type BatchStatusResponse struct {
 	BatchID     string               `json:"batchId"`
 	Status      BatchLifecycleStatus `json:"status"`
@@ -519,6 +555,14 @@ type BatchStatusResponse struct {
 	Results     []BatchMessageResult `json:"results"`
 	StartedAt   *string              `json:"startedAt,omitempty"`
 	CompletedAt *string              `json:"completedAt,omitempty"`
+}
+
+// BatchCancelResponse is the response from the batch cancel endpoint: the batch
+// state without the per-recipient results.
+type BatchCancelResponse struct {
+	BatchID  string               `json:"batchId"`
+	Status   BatchLifecycleStatus `json:"status"`
+	Progress BatchProgress        `json:"progress"`
 }
 
 // MessageMedia is a message's stored media: the raw bytes plus the served

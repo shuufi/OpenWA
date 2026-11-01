@@ -18,6 +18,7 @@ const stub = () => jest.fn(never);
 function groups(sock: Record<string, jest.Mock>, budgetMs: number): BaileysGroups {
   const host = {
     ensureReady: () => undefined,
+    sessionProxyUrl: () => undefined,
     getSocket: () => sock as unknown as WASocket,
     logger: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
     toNeutralJid: (j: string) => j,
@@ -30,6 +31,7 @@ function groups(sock: Record<string, jest.Mock>, budgetMs: number): BaileysGroup
 function contacts(sock: Record<string, jest.Mock>, budgetMs: number): BaileysContacts {
   const host = {
     ensureReady: () => undefined,
+    sessionProxyUrl: () => undefined,
     getSocket: () => sock as unknown as WASocket,
     logger: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
     normalizedSelfJid: () => '628177@s.whatsapp.net',
@@ -43,7 +45,14 @@ function contacts(sock: Record<string, jest.Mock>, budgetMs: number): BaileysCon
   return new BaileysContacts(host, budgetMs);
 }
 
-const PNG = { mimetype: 'image/png', data: Buffer.from('x') };
+// A real 1x1 PNG: a picture write reads the header of its bytes before it reaches the socket.
+const PNG = {
+  mimetype: 'image/png',
+  data: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+};
 
 describe('group writes report an unconfirmed write rather than success', () => {
   it.each([
@@ -64,6 +73,8 @@ describe('group writes report an unconfirmed write rather than success', () => {
       (g: BaileysGroups) => g.setGroupMemberAddMode('123@g.us', 'admins'),
     ],
     ['setGroupEphemeral', 'groupToggleEphemeral', (g: BaileysGroups) => g.setGroupEphemeral('123@g.us', 604800)],
+    // A relayed message rather than an IQ, but the group lookup and device fetch before the relay can stall.
+    ['setGroupMemberLabel', 'updateMemberLabel', (g: BaileysGroups) => g.setGroupMemberLabel('123@g.us', 'Site A')],
   ])('%s', async (_name, sockMethod, call) => {
     await expect(call(groups({ [sockMethod]: stub() }, 15))).rejects.toBeInstanceOf(EngineTransportError);
   });
@@ -72,6 +83,12 @@ describe('group writes report an unconfirmed write rather than success', () => {
     const groupLeave = jest.fn().mockResolvedValue(undefined);
     await expect(groups({ groupLeave }, 500).leaveGroup('123@g.us')).resolves.toBeUndefined();
     expect(groupLeave).toHaveBeenCalledWith('123@g.us');
+  });
+
+  it('names the operation that was not confirmed', async () => {
+    await expect(groups({ groupLeave: stub() }, 15).leaveGroup('123@g.us')).rejects.toThrow(
+      'WhatsApp did not confirm leaving the group in time',
+    );
   });
 });
 
